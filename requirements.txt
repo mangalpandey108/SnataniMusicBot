@@ -1,0 +1,6 @@
+pyrogrammod==2.4.1
+py-tgcalls==3.0.0
+python-dotenv
+yt-dlp
+requests
+tgcrypto
