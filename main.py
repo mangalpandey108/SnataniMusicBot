@@ -753,7 +753,8 @@ def extract_audio_url(video_url):
         "fragment_retries": 1,
         "concurrent_fragment_downloads": 1,
         "cachedir": False,
-        "nopart": True
+        "nopart": True,
+        "cookiefile": str(BASE_DIR / "cookies.txt")
     }
 
     try:
