@@ -7,6 +7,7 @@ import requests
 import yt_dlp
 import gc
 import sqlite3
+from concurrent.futures import ThreadPoolExecutor
 
 from pathlib import Path
 from collections import defaultdict, deque
@@ -98,6 +99,9 @@ progress_tasks = {}
 
 http = requests.Session()
 
+# Heavy YouTube extraction is serialized to prevent RAM spikes across groups.
+audio_extraction_semaphore = asyncio.Semaphore(1)
+
 
 # ==================================================
 # RESTART STATUS
@@ -159,7 +163,7 @@ def memory_cleanup(chat_id=None, reason="cleanup"):
             ):
                 queues.pop(chat_id, None)
 
-        collected = gc.collect()
+        collected = gc.collect(0)
 
         print(
             f"🧹 MEMORY CLEANUP | "
@@ -705,7 +709,10 @@ def search_youtube(query):
 
     response.raise_for_status()
 
-    items = response.json().get("items", [])
+    try:
+        items = response.json().get("items", [])
+    finally:
+        response.close()
 
     print(
         f"🔎 Search Time: "
@@ -735,18 +742,18 @@ def extract_audio_url(video_url):
     audio_url = None
 
     options = {
-        "format": "bestaudio[acodec!=none]/bestaudio/best",
+        "format": "bestaudio[acodec!=none][abr<=96]/bestaudio[acodec!=none]/bestaudio/best",
         "quiet": True,
         "no_warnings": True,
         "noplaylist": True,
         "skip_download": True,
-        "socket_timeout": 15,
-        "retries": 2,
-        "extractor_retries": 2,
-        "fragment_retries": 2,
+        "socket_timeout": 10,
+        "retries": 1,
+        "extractor_retries": 1,
+        "fragment_retries": 1,
+        "concurrent_fragment_downloads": 1,
         "cachedir": False,
-        "nopart": True,
-        "overwrites": True
+        "nopart": True
     }
 
     try:
@@ -783,8 +790,9 @@ def extract_audio_url(video_url):
 # ==================================================
 
 async def get_audio_url_for_song(song):
-    """Extract only when this song is about to play."""
-    return await asyncio.to_thread(extract_audio_url, song["url"])
+    """Extract only when needed; serialize heavy extraction to protect RAM."""
+    async with audio_extraction_semaphore:
+        return await asyncio.to_thread(extract_audio_url, song["url"])
 
 
 # ==================================================
@@ -830,7 +838,7 @@ async def play_next(chat_id):
                         song.clear()
                         return False
 
-                    media_stream = MediaStream(audio_url, AudioQuality.HIGH)
+                    media_stream = MediaStream(audio_url, AudioQuality.LOW)
                     await calls.play(
                         chat_id,
                         media_stream,
@@ -1765,6 +1773,9 @@ async def main():
         print("✅ Per-Group VC Generation Guard Enabled")
         print("✅ Admin-Only Music Controls Enabled (/play remains public)")
         print("✅ On-Demand Audio Extraction Enabled (No Preload)")
+        print("✅ RAM Guard: One yt-dlp extraction at a time")
+        print("✅ RAM Guard: Bounded worker pool (2 threads)")
+        print("✅ Audio Quality: LOW (lighter streaming)")
         print("✅ Song Duration / Progress Updates Enabled")
 
         for command_name, callback in handlers:
@@ -1858,6 +1869,10 @@ async def main():
 
 async def run_forever():
     restart_delay = RESTART_DELAY
+    loop = asyncio.get_running_loop()
+    loop.set_default_executor(
+        ThreadPoolExecutor(max_workers=2, thread_name_prefix="snatani-worker")
+    )
 
     while True:
         try:
