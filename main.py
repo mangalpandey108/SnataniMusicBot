@@ -6,6 +6,7 @@ import json
 import requests
 import yt_dlp
 import gc
+import sqlite3
 
 from pathlib import Path
 from collections import defaultdict, deque
@@ -1690,13 +1691,15 @@ async def main():
         "SnataniMusicBot",
         api_id=API_ID,
         api_hash=API_HASH,
-        bot_token=BOT_TOKEN
+        bot_token=BOT_TOKEN,
+        workdir=str(BASE_DIR)
     )
 
     user = Client(
         "UserSession",
         api_id=API_ID,
-        api_hash=API_HASH
+        api_hash=API_HASH,
+        workdir=str(BASE_DIR)
     )
 
     calls = PyTgCalls(user)
@@ -1720,10 +1723,6 @@ async def main():
         print("✅ Bot Started")
 
         await register_bot_commands()
-
-        await update_restart_status(
-            "Snatani Music Bot restart successful"
-        )
 
         await user.start()
 
@@ -1783,6 +1782,12 @@ async def main():
                 music_callback,
                 filters.regex(r"^music:")
             )
+        )
+
+        # Mark restart successful only after both Telegram clients,
+        # PyTgCalls, and all command handlers are ready.
+        await update_restart_status(
+            "Snatani Music Bot restart successful"
         )
 
         print("🎵 SNATANI MUSIC BOT ONLINE!")
@@ -1859,6 +1864,19 @@ async def run_forever():
             await main()
 
             print("⚠️ Bot unexpectedly stopped.")
+
+        except sqlite3.DatabaseError as error:
+            print(
+                "❌ SESSION DATABASE ERROR: "
+                f"{type(error).__name__}: {error}"
+            )
+            print(
+                "🛑 Auto-restart रोक दिया गया है। "
+                "UserSession.session सही Pyrogram session file है या नहीं, "
+                "जाँचें। पुरानी file का backup लेकर ही replace करें।"
+            )
+            traceback.print_exc()
+            break
 
         except Exception as error:
             print(
