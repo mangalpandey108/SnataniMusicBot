@@ -12,7 +12,6 @@ from pathlib import Path
 from collections import defaultdict, deque
 from html import escape
 from functools import wraps
-from contextlib import suppress
 
 from dotenv import load_dotenv
 from pyrogram import Client, filters
@@ -291,11 +290,13 @@ async def is_group_admin(chat_id, user_id):
     try:
         member = await bot.get_chat_member(int(chat_id), int(user_id))
         status = str(getattr(member, "status", "")).lower()
+
         return (
             "administrator" in status
             or "owner" in status
             or "creator" in status
         )
+
     except Exception as error:
         print(
             f"⚠️ ADMIN CHECK FAILED | Chat={chat_id} "
@@ -909,7 +910,7 @@ def search_youtube(query):
 
 
 # ==================================================
-# AUDIO EXTRACTION - COOKIES ENABLED
+# AUDIO EXTRACTION - UPDATED
 # ==================================================
 
 def extract_audio_url(video_url):
@@ -924,11 +925,13 @@ def extract_audio_url(video_url):
         raise ValueError("YouTube cookies.txt खाली है।")
 
     options = {
-        "format": "bestaudio[acodec!=none]/bestaudio/best",
+        "format": "bestaudio/best",
         "cookiefile": str(COOKIE_FILE),
 
-        "quiet": True,
-        "no_warnings": True,
+        # Troubleshooting के लिए warnings और logs दिखाएँ।
+        "quiet": False,
+        "no_warnings": False,
+
         "noplaylist": True,
         "skip_download": True,
 
@@ -940,12 +943,6 @@ def extract_audio_url(video_url):
         "cachedir": False,
         "nopart": True,
         "overwrites": True,
-
-        "extractor_args": {
-            "youtube": {
-                "player_client": ["default"]
-            }
-        }
     }
 
     try:
@@ -962,7 +959,30 @@ def extract_audio_url(video_url):
             duration = info.get("duration")
 
             if not audio_url:
-                raise ValueError("Direct Audio URL नहीं मिला।")
+                formats = info.get("formats") or []
+
+                audio_formats = [
+                    item for item in formats
+                    if item.get("url")
+                    and item.get("acodec") != "none"
+                ]
+
+                audio_formats.sort(
+                    key=lambda item: (
+                        item.get("abr") or 0,
+                        item.get("tbr") or 0
+                    ),
+                    reverse=True
+                )
+
+                if audio_formats:
+                    audio_url = audio_formats[0]["url"]
+
+            if not audio_url:
+                raise ValueError(
+                    "Direct Audio URL नहीं मिला। "
+                    "YouTube ने usable audio format नहीं दिया।"
+                )
 
             del info
 
@@ -1738,6 +1758,9 @@ async def stop_action(chat_id):
     stop_in_progress.add(chat_id)
 
     try:
+        # Pending extraction/playback को invalid करें।
+        chat_generation[chat_id] += 1
+
         queues[chat_id].clear()
 
         stop_progress_updater(chat_id)
@@ -2203,20 +2226,11 @@ async def graceful_shutdown():
 
     print("🛑 Graceful shutdown शुरू...")
 
-    # Stop accepting new playback work.
-    playback_starting.clear()
-
-    # Cancel progress and watchdog tasks.
     await cancel_tasks(progress_tasks)
     await cancel_tasks(audio_watchdog_tasks)
-
-    # Cancel command-delete tasks.
     await cancel_tasks(background_delete_tasks)
-
-    # Cancel other tracked background tasks.
     await cancel_tasks(background_tasks)
 
-    # Clear in-memory playback state.
     for song in list(current_songs.values()):
         if isinstance(song, dict):
             song.clear()
@@ -2236,18 +2250,8 @@ async def graceful_shutdown():
     chat_generation.clear()
     stream_started_at.clear()
 
-    # Stop PyTgCalls before stopping its underlying user client.
-    if calls:
-        try:
-            await calls.stop()
-            print("✅ PyTgCalls stopped")
-        except Exception as error:
-            print(
-                f"⚠️ PyTgCalls shutdown warning: "
-                f"{type(error).__name__}: {error}"
-            )
-
-    # Stop UserSession only after PyTgCalls has stopped.
+    # PyTgCalls 3.0.0 में calls.stop() नहीं है।
+    # इसलिए पहले underlying UserSession बंद करें।
     if user:
         try:
             if user.is_connected:
@@ -2259,7 +2263,6 @@ async def graceful_shutdown():
                 f"{type(error).__name__}: {error}"
             )
 
-    # Stop bot client last.
     if bot:
         try:
             if bot.is_connected:
@@ -2365,7 +2368,10 @@ async def main():
         print("✅ Per-Group VC Generation Guard Enabled")
         print("✅ Admin-Only Music Controls Enabled")
         print("✅ On-Demand Audio Extraction Enabled")
-        print("✅ YouTube Cookies Enabled")
+        print(
+            f"✅ YouTube cookies file: "
+            f"{'Found' if COOKIE_FILE.is_file() else 'Not found'}"
+        )
         print("✅ High Audio Quality Enabled")
         print("✅ Song Duration / Progress Updates Enabled")
 
